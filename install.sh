@@ -94,7 +94,7 @@ echo "Node: $(./node/bin/node --version) on $(uname -m)"
 # With INSTALL_WINE=1 we install WineHQ and the Windows node.exe; the
 # bot then runs the decoder through Wine (no Docker needed for this).
 NODE_EXE_ENV="./node/bin/node"
-if [ "${INSTALL_WINE:-0}" = "1" ]; then
+if [ "${INSTALL_WINE:-1}" = "1" ]; then
   if ! command -v wine >/dev/null 2>&1; then
     echo "Installing WineHQ (for Windows Node decoder)..."
     SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
