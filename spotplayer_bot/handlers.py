@@ -146,9 +146,9 @@ class ProgressReporter:
                 self._speed_txt(done_bytes)
         try:
             await self.ctx.bot.edit_message_text(
-                self._text(pct, done_bytes, extra),
-                self.chat_id,
-                self.msg_id,
+                text=self._text(pct, done_bytes, extra),
+                chat_id=self.chat_id,
+                message_id=self.msg_id,
                 parse_mode="HTML",
             )
         except Exception as exc:
@@ -238,11 +238,18 @@ class ProgressReporter:
             return
         try:
             if text:
-                await self.ctx.bot.edit_message_text(text, self.chat_id, self.msg_id, parse_mode="HTML")
+                try:
+                    await self.ctx.bot.edit_message_text(
+                        text=text, chat_id=self.chat_id, message_id=self.msg_id, parse_mode="HTML"
+                    )
+                except Exception:
+                    # Never leave the user staring at a stuck status:
+                    # fall back to a fresh message with the final text.
+                    await self.ctx.bot.send_message(self.chat_id, text, parse_mode="HTML")
             else:
                 await self.ctx.bot.delete_message(self.chat_id, self.msg_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            _logging.getLogger(__name__).warning("progress finish failed: %s", exc)
         self.msg_id = None
 
 
@@ -709,9 +716,11 @@ async def handle_single_file(ctx: Ctx, message: Message, state: FSMContext, db_p
         await convert_and_send(ctx, message.chat.id, user_id, db_path, spot_path, original, None, reporter=reporter)
         await reporter.finish()
     except ConversionError as exc:
+        _logging.exception("single-file conversion failed for %s", original)
         ctx.db.record_conversion(user_id, "fast", "failed", original, str(exc)[:200])
         await reporter.finish(f"❌ <b>خطا</b>\n{esc(str(exc))}")
     except Exception as exc:  # never fail silently
+        _logging.exception("single-file conversion crashed for %s", original)
         ctx.db.record_conversion(user_id, "fast", "failed", original, str(exc)[:200])
         await reporter.finish(f"❌ <b>خطای غیرمنتظره</b>\n{esc(str(exc))}")
     finally:
