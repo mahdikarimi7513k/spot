@@ -56,6 +56,24 @@ v8.setFlagsFromString('--no-lazy --no-flush-bytecode');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
 
+# Wine variant: stdin pipes from Linux are unreliable under Wine
+# (EBADF on process.stdin), so the envelope is read from a file whose
+# path is passed as argv[1] (Windows Z: path).
+LOADER_WINE = """
+const vm=require('vm'),v8=require('v8'),fs=require('fs');
+v8.setFlagsFromString('--no-lazy --no-flush-bytecode');
+try{
+ const envelope=JSON.parse(fs.readFileSync(process.argv[1],'utf8')),a=envelope.assets;
+ if(a.tag!==v8.cachedDataVersionTag())throw Error('Runtime mismatch');
+ globalThis.require=require;
+ globalThis.__engineConfig=envelope.config;
+ globalThis.__wasm=Buffer.from(a.wasm,'base64');
+ const run=b=>{const s=new vm.Script(' '.repeat(b.n),{cachedData:Buffer.from(b.b,'base64')});if(s.cachedDataRejected)throw Error('Invalid runtime data');s.runInThisContext();};
+ globalThis.__runWorker=copy=>run(copy?a.workerCopy:a.workerNative);
+ run(a.reader);run(a.decoder);
+}catch(e){console.error(e);process.exitCode=1;}
+"""
+
 HIDDEN = 134217728  # CREATE_NO_WINDOW on Windows
 
 
@@ -287,10 +305,16 @@ class SpotConverter:
                     return "Z:" + str(p.resolve()).replace("/", "\\")
 
                 config["encoder"] = [_win_path(self.node_exe), _win_path(shim_js), str(free_port)]
+                config["media"] = _win_path(Path(config["media"]))
             else:
                 config["encoder"] = [sys.executable, str(encoder_py), str(tmp_mp4)]
             _cmd_from_envelope, envelope = build_envelope(config, self.runtime_bin, self.node_exe)
-            cmd = ["wine", str(self.node_exe), "-e", LOADER] if use_wine else _cmd_from_envelope
+            if use_wine:
+                env_file = Path(td) / "envelope.json"
+                env_file.write_bytes(envelope)
+                cmd = ["wine", str(self.node_exe), "-e", LOADER_WINE, _win_path(env_file)]
+            else:
+                cmd = _cmd_from_envelope
             log_path = Path(td) / "engine.log"
             if status:
                 status("در حال تبدیل با حالت سریع…")
@@ -335,7 +359,16 @@ class SpotConverter:
 
                     wt = threading.Thread(target=_writer, daemon=True)
                     rt = threading.Thread(target=_reader, daemon=True)
-                    wt.start(); rt.start()
+                    if use_wine:
+                        # Envelope comes from a file; do not feed stdin
+                        # (unreliable under Wine). Close it immediately.
+                        try:
+                            proc.stdin.close()
+                        except Exception:
+                            pass
+                    else:
+                        wt.start()
+                    rt.start()
                     proc.wait()
                     wt.join(timeout=10); rt.join(timeout=10)
                     if enc_proc is not None:
