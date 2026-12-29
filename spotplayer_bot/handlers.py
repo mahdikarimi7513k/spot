@@ -33,12 +33,13 @@ class S(StatesGroup):
 
 
 class Ctx:
-    def __init__(self, bot: Bot, cfg: Config, db: BotDB, ui: Ui, converter: SpotConverter):
+    def __init__(self, bot: Bot, cfg: Config, db: BotDB, ui: Ui, converter: SpotConverter, mtproto=None):
         self.bot = bot
         self.cfg = cfg
         self.db = db
         self.ui = ui
         self.converter = converter
+        self.mtproto = mtproto
         self.sem = asyncio.Semaphore(cfg.max_concurrent)
         self.locks: dict[int, asyncio.Lock] = {}
 
@@ -168,6 +169,32 @@ class ProgressReporter:
             )
         except RuntimeError:
             pass
+
+    def telethon_callback(self):
+        """Sync progress_callback for Telethon: schedules edits
+        fire-and-forget so the download/upload loop never blocks on them."""
+        state = {"last_sched": 0.0, "last_pct": -1}
+
+        def _cb(current: int, total: int) -> None:
+            if not total:
+                return
+            self.total = total
+            pct = min(100, current * 100 // total)
+            now = _time.time()
+            if pct == state["last_pct"] and now - state["last_sched"] < 2:
+                return
+            if now - state["last_sched"] < 1.0 and pct == state["last_pct"]:
+                return
+            state["last_sched"] = now
+            state["last_pct"] = pct
+            if self._loop is None:
+                return
+            try:
+                asyncio.run_coroutine_threadsafe(self.update(pct, current), self._loop)
+            except RuntimeError:
+                pass
+
+        return _cb
 
     def report(self, text: str) -> None:
         """Sync entry point (converter status lines, called from a thread).
@@ -502,11 +529,20 @@ async def download_document(ctx: Ctx, message: Message, dest: Path, reporter: Pr
 
     if reporter is not None:
         reporter.mode = "download"
-    if size > CLOUD_DOWNLOAD_LIMIT and not ctx.cfg.bot_api_base_url:
+    mtproto_ok = (
+        ctx.mtproto is not None and ctx.mtproto.enabled and ctx.mtproto.client is not None
+    )
+    if size > CLOUD_DOWNLOAD_LIMIT and not ctx.cfg.bot_api_base_url and not mtproto_ok:
         raise ConversionError(
-            f"حجم فایل ({size / 1048576:.0f}MB) از سقف دانلود Bot API ابری (۲۰MB) بیشتر است. "
-            "برای فایل‌های بزرگ BOT_API_BASE_URL (Local Bot API Server) را در .env تنظیم کن."
+            f"حجم فایل ({size / 1048576:.0f}MB) از سقف دانلود Bot API ابری (۲۰MB) بیشتر است."
         )
+
+    # Large files without a Local Bot API Server: MTProto in-process transfer.
+    if size > CLOUD_DOWNLOAD_LIMIT and not ctx.cfg.bot_api_base_url and mtproto_ok:
+        cb = reporter.telethon_callback() if reporter is not None else None
+        if await ctx.mtproto.download(message.chat.id, message.message_id, dest, progress_cb=cb):
+            return doc.file_name or dest.name
+        raise ConversionError("دانلود فایل بزرگ انجام نشد. لاگ سرور (MTProto download) را ببینید.")
 
     # Local Bot API server: file is read from the shared local filesystem.
     if ctx.cfg.bot_api_base_url:
@@ -570,11 +606,32 @@ async def convert_and_send(
             tick_task.cancel()
     caption = f"<b>{esc(rel.name)}</b>\n" + (f"<code>{esc(rel.as_posix())}</code>" if len(rel.parts) > 1 else "")
     out_size = out_path.stat().st_size if out_path.exists() else 0
-    if out_size > CLOUD_UPLOAD_LIMIT and not ctx.cfg.bot_api_base_url:
+    mtproto_ok = (
+        ctx.mtproto is not None and ctx.mtproto.enabled and ctx.mtproto.client is not None
+    )
+    if out_size > CLOUD_UPLOAD_LIMIT and not ctx.cfg.bot_api_base_url and not mtproto_ok:
         raise ConversionError(
-            f"حجم خروجی ({out_size / 1048576:.0f}MB) از سقف ارسال Bot API ابری (۵۰MB) بیشتر است. "
-            "برای فایل‌های بزرگ BOT_API_BASE_URL (Local Bot API Server) را در .env تنظیم کن."
+            f"حجم خروجی ({out_size / 1048576:.0f}MB) از سقف ارسال Bot API ابری (۵۰MB) بیشتر است."
         )
+    if out_size > CLOUD_UPLOAD_LIMIT and not ctx.cfg.bot_api_base_url and mtproto_ok:
+        if reporter is not None:
+            reporter.mode = "upload"
+            reporter.total = out_size
+            reporter._started = _time.time()
+            reporter._speed_bytes = 0
+            reporter._speed_time = reporter._started
+            await reporter.update(0, 0, "در حال آپلود فایل نهایی…", force=True)
+        cb = reporter.telethon_callback() if reporter is not None else None
+        sent = await ctx.mtproto.upload(chat_id, out_path, rel.as_posix(), progress_cb=cb)
+        if not sent:
+            raise ConversionError(
+                "آپلود فایل بزرگ ناموفق بود (MTProto send_file). جزئیات در لاگ سرور است؛ "
+                "دلیل اصلی معمولاً پیدا نشدن entity چت است که با ارسال یک پیام جدید به ربات برطرف می‌شود."
+            )
+        if reporter is not None:
+            await reporter.update(100, out_size, "✅ آپلود کامل شد", force=True)
+        ctx.db.record_conversion(user_id, "fast", "success", original_name, rel.as_posix())
+        return True, rel.as_posix()
     if reporter is not None:
         reporter.mode = "upload"
         reporter.total = out_size

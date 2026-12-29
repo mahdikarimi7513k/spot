@@ -15,6 +15,7 @@ from .botdb import BotDB
 from .config import Config
 from .converter import SpotConverter
 from .handlers import Ctx, router
+from .mtproto import MtProtoTransfer
 from .rich_ui import EMOJI_FALLBACKS, EmojiRegistry, Ui
 
 logging.basicConfig(
@@ -59,7 +60,8 @@ async def main() -> None:
         else:
             session.api = TelegramAPIServer.from_base(cfg.bot_api_base_url, is_local=True)
     bot = Bot(token=cfg.token, session=session)
-    ctx = Ctx(bot, cfg, db, ui, converter)
+    mtproto = MtProtoTransfer(cfg.api_id, cfg.api_hash, cfg.data_dir / "telethon_bot")
+    ctx = Ctx(bot, cfg, db, ui, converter, mtproto=mtproto)
 
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
@@ -72,10 +74,12 @@ async def main() -> None:
         BotCommand(command="panel", description="پنل مدیریت (مدیر)"),
     ])
 
+    await mtproto.start(cfg.token)  # in-process, no proxy/container needed
     log.info("Bot started. Admin: %s", cfg.admin_id)
     try:
         await dp.start_polling(bot)
     finally:
+        await mtproto.stop()
         db.close()
 
 

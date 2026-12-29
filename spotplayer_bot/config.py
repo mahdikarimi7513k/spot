@@ -19,6 +19,11 @@ def _path(env: str, default: Path) -> Path:
     return default
 
 
+# Defaults baked in so the server installer only asks for BOT_TOKEN + ADMIN_ID.
+DEFAULT_API_ID = 20293679
+DEFAULT_API_HASH = "e79617d740ae6defd2bb3e1d6d9d77d0"
+
+
 def _first_existing(env: str, candidates: list[Path]) -> Path:
     raw = os.getenv(env)
     if raw:
@@ -41,6 +46,8 @@ class Config:
     encoder_exe: Path
     bot_api_base_url: str | None
     max_concurrent: int
+    api_id: int | None
+    api_hash: str | None
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -63,6 +70,7 @@ class Config:
                 internal / "runtime" / "node",
             ],
         )
+        raw_api_id = os.getenv("API_ID", "").strip()
         return cls(
             token=token,
             admin_id=int(os.getenv("ADMIN_ID", "6075131517")),
@@ -72,6 +80,8 @@ class Config:
             encoder_exe=_path("SPOT_ENCODER_EXE", upstream / "SpotPlayerToMP4.exe"),
             bot_api_base_url=os.getenv("BOT_API_BASE_URL") or None,
             max_concurrent=max(1, int(os.getenv("MAX_CONCURRENT_CONVERSIONS", "2"))),
+            api_id=int(raw_api_id) if raw_api_id.isdigit() else DEFAULT_API_ID,
+            api_hash=os.getenv("API_HASH") or DEFAULT_API_HASH,
         )
 
     def check_runtime(self) -> list[str]:
