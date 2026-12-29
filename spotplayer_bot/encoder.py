@@ -111,14 +111,8 @@ def adts_header(frame_len: int, sample_rate: int, channels: int) -> bytes:
     ])
 
 
-def main() -> int:
-    if len(sys.argv) < 2:
-        print("usage: encoder.py <output.mp4>", file=sys.stderr)
-        return 2
-    out_path = Path(sys.argv[1])
+def process_protocol(inp, out_path: Path) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    inp = sys.stdin.buffer
-
     setup = None
     tmp_files: dict[int, object] = {}
     tmp_paths: dict[int, Path] = {}
@@ -171,6 +165,28 @@ def main() -> int:
                 p.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def main() -> int:
+    if len(sys.argv) >= 4 and sys.argv[1] == "--listen":
+        # Used under Wine: the Windows decoder spawns a JS shim that
+        # forwards its stdin over TCP to this listener.
+        import socket
+
+        port = int(sys.argv[2])
+        out_path = Path(sys.argv[3])
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", port))
+            srv.listen(1)
+            conn, _addr = srv.accept()
+            with conn:
+                with conn.makefile("rb") as inp:
+                    return process_protocol(inp, out_path)
+    if len(sys.argv) < 2:
+        print("usage: encoder.py [--listen PORT] <output.mp4>", file=sys.stderr)
+        return 2
+    return process_protocol(sys.stdin.buffer, Path(sys.argv[1]))
 
 
 def _poc_presentation_indices(video_path: Path) -> list[int]:

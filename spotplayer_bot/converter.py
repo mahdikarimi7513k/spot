@@ -263,12 +263,46 @@ class SpotConverter:
         ) as td:
             tmp_mp4 = Path(td) / "video.mp4"
             config["mode"] = "fast"
-            config["encoder"] = [sys.executable, str(encoder_py), str(tmp_mp4)]
-            cmd, envelope = build_envelope(config, self.runtime_bin, self.node_exe)
+            # On Linux the decoder's V8 bytecode only runs under the
+            # Windows Node binary (via Wine); the encoder child is then a
+            # JS shim forwarding packets over TCP to our Python encoder.
+            import shutil as _shutil
+
+            use_wine = (
+                sys.platform != "win32"
+                and self.node_exe.suffix.lower() == ".exe"
+                and _shutil.which("wine") is not None
+            )
+            enc_proc = None
+            enc_log = None
+            if use_wine:
+                import socket as _socket
+
+                shim_js = Path(__file__).with_name("decoder_shim.js")
+                with _socket.socket() as _s:
+                    _s.bind(("127.0.0.1", 0))
+                    free_port = _s.getsockname()[1]
+
+                def _win_path(p: Path) -> str:
+                    return "Z:" + str(p.resolve()).replace("/", "\\")
+
+                config["encoder"] = [_win_path(self.node_exe), _win_path(shim_js), str(free_port)]
+            else:
+                config["encoder"] = [sys.executable, str(encoder_py), str(tmp_mp4)]
+            _cmd_from_envelope, envelope = build_envelope(config, self.runtime_bin, self.node_exe)
+            cmd = ["wine", str(self.node_exe), "-e", LOADER] if use_wine else _cmd_from_envelope
             log_path = Path(td) / "engine.log"
             if status:
                 status("در حال تبدیل با حالت سریع…")
             with open(log_path, "wb") as log:
+                if use_wine:
+                    enc_log = open(Path(td) / "encoder.log", "wb")
+                    enc_proc = subprocess.Popen(
+                        [sys.executable, str(encoder_py), "--listen", str(free_port), str(tmp_mp4)],
+                        stdin=subprocess.DEVNULL,
+                        stdout=enc_log,
+                        stderr=enc_log,
+                    )
                 popen_kwargs: dict = {}
                 if sys.platform == "win32":
                     popen_kwargs["creationflags"] = HIDDEN
@@ -304,14 +338,33 @@ class SpotConverter:
                     wt.start(); rt.start()
                     proc.wait()
                     wt.join(timeout=10); rt.join(timeout=10)
+                    if enc_proc is not None:
+                        try:
+                            enc_proc.wait(timeout=300)
+                        except subprocess.TimeoutExpired:
+                            enc_proc.terminate()
                 finally:
                     self._procs.pop(key, None)
+                    if enc_log is not None:
+                        try:
+                            enc_log.close()
+                        except OSError:
+                            pass
             if proc.returncode != 0 or not tmp_mp4.exists() or tmp_mp4.stat().st_size == 0:
                 tail = ""
                 try:
                     tail = log_path.read_text(encoding="utf-8", errors="ignore")[-500:]
                 except OSError:
                     pass
+                if use_wine:
+                    try:
+                        enc_tail = (Path(td) / "encoder.log").read_text(
+                            encoding="utf-8", errors="ignore"
+                        )[-500:]
+                        if enc_tail.strip():
+                            tail += "\n[encoder]\n" + enc_tail
+                    except OSError:
+                        pass
                 if "Invalid runtime data" in tail or "Runtime mismatch" in tail:
                     raise ConversionError(
                         "نسخه/معماری Node سرور با بایت‌کد دیکدر سازگار نیست (Invalid runtime data). "

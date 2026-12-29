@@ -37,6 +37,8 @@ journalctl -u spotplayer-bot -f     # لاگ زنده
 systemctl restart spotplayer-bot
 ```
 
+بدون Docker (Wine): بایت‌کد دیکدر فقط روی Node ویندوزی اجرا می‌شود؛ با `INSTALL_WINE=1 ./install.sh` اسکریپت WineHQ و Node ویندوزی v24.21.0 را نصب می‌کند و ربات دیکدر را با Wine اجرا می‌کند (فایل‌های بزرگ هم با MTProto داخلی ربات جابه‌جا می‌شوند و نیازی به کانتینر نیست).
+
 بدون پرسش (همه‌چیز از env):
 
 ```bash

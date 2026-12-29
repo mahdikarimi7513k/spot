@@ -35,7 +35,7 @@ if command -v apt-get >/dev/null 2>&1; then
   SUDO=""
   [ "$(id -u)" -ne 0 ] && SUDO="sudo"
   $SUDO apt-get update -qq || true
-  $SUDO apt-get install -y -qq curl ca-certificates xz-utils libffi-dev >/dev/null 2>&1 || true
+  $SUDO apt-get install -y -qq curl ca-certificates xz-utils unzip libffi-dev >/dev/null 2>&1 || true
 fi
 
 # ---------- Python 3.12 (Ubuntu 22.04 ships 3.10) via uv ----------
@@ -89,6 +89,37 @@ if [ "${CURRENT_VER}" != "${NODE_VER}" ]; then
 fi
 echo "Node: $(./node/bin/node --version) on $(uname -m)"
 
+# ---------- Optional Wine runtime (Linux: Windows Node runs the decoder) ----------
+# The decoder's V8 bytecode only runs under the Windows Node build.
+# With INSTALL_WINE=1 we install WineHQ and the Windows node.exe; the
+# bot then runs the decoder through Wine (no Docker needed for this).
+NODE_EXE_ENV="./node/bin/node"
+if [ "${INSTALL_WINE:-0}" = "1" ]; then
+  if ! command -v wine >/dev/null 2>&1; then
+    echo "Installing WineHQ (for Windows Node decoder)..."
+    SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+    $SUDO dpkg --add-architecture i386 >/dev/null 2>&1 || true
+    $SUDO mkdir -pm755 /etc/apt/keyrings >/dev/null 2>&1 || true
+    curl -fsSL https://dl.winehq.org/wine-builds/winehq.key | $SUDO gpg --dearmor -o /etc/apt/keyrings/winehq-archive.key >/dev/null 2>&1 || true
+    curl -fsSL https://dl.winehq.org/wine-builds/ubuntu/dists/jammy/winehq-jammy.sources | $SUDO tee /etc/apt/sources.list.d/winehq-jammy.sources >/dev/null 2>&1 || true
+    $SUDO apt-get update -qq >/dev/null 2>&1 || true
+    $SUDO apt-get install -y -qq winehq-stable >/dev/null 2>&1 || true
+  fi
+  if command -v wine >/dev/null 2>&1; then
+    echo "Downloading Windows Node v24.21.0 (for Wine decoder)..."
+    curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-x64.zip" -o /tmp/nodewin.zip
+    rm -rf /tmp/nodewin && mkdir -p /tmp/nodewin
+    (command -v unzip >/dev/null 2>&1 && unzip -q /tmp/nodewin.zip -d /tmp/nodewin) || .venv/bin/python -m zipfile -e /tmp/nodewin.zip /tmp/nodewin
+    cp /tmp/nodewin/node-v24.21.0-win-x64/node.exe ./node.exe
+    rm -rf /tmp/nodewin /tmp/nodewin.zip
+    WINEDEBUG=-all timeout 120 wine ./node.exe --version || true
+    NODE_EXE_ENV="./node.exe"
+    echo "Wine decoder runtime ready: $(WINEDEBUG=-all wine ./node.exe --version 2>/dev/null || echo '?')"
+  else
+    echo "WARNING: Wine install failed; Linux Node will reject the decoder bytecode." >&2
+  fi
+fi
+
 # ---------- Local Bot API Server via Docker (removes 20MB/50MB limits) ----------
 BOT_API_BASE_URL=""
 if command -v docker >/dev/null 2>&1; then
@@ -123,8 +154,11 @@ if [ -n "${BOT_API_BASE_URL}" ]; then
 fi
 cat >> .env <<EOF
 SPOT_RUNTIME_BIN=./runtime.bin
-SPOT_NODE_EXE=./node/bin/node
+SPOT_NODE_EXE=${NODE_EXE_ENV}
 EOF
+if [ "${NODE_EXE_ENV}" = "./node.exe" ]; then
+  echo "SPOT_DECODER_RUNTIME=wine" >> .env
+fi
 chmod 600 .env
 mkdir -p data logs
 echo ".env written (BOT_TOKEN + ADMIN_ID prompted; API defaults kept)"
