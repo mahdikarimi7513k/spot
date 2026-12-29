@@ -1,0 +1,5 @@
+aiogram>=3.31,<4
+cryptography>=42
+python-dotenv>=1.0
+av>=14
+telethon>=1.46
