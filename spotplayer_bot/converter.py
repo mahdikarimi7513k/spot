@@ -312,6 +312,13 @@ class SpotConverter:
                     tail = log_path.read_text(encoding="utf-8", errors="ignore")[-500:]
                 except OSError:
                     pass
+                if "Invalid runtime data" in tail or "Runtime mismatch" in tail:
+                    raise ConversionError(
+                        "نسخه/معماری Node سرور با بایت‌کد دیکدر سازگار نیست (Invalid runtime data). "
+                        "باید دقیقاً Node v24.21.0 روی معماری x86_64 اجرا شود؛ "
+                        f"فعلی: {self.node_exe} — با ./install.sh دوباره نصب کن و خروجی node --version و uname -m را چک کن."
+                        + (f"\n{tail}" if tail.strip() else "")
+                    )
                 raise ConversionError(
                     "تبدیل انجام نشد. این جفت فایل ممکن است پشتیبانی نشود."
                     + (f"\n{tail}" if tail.strip() else "")

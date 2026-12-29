@@ -69,22 +69,25 @@ fi
 .venv/bin/python -m pip install -q -r requirements.txt
 echo "Dependencies installed into .venv"
 
-# ---------- Node.js v24 (matches bundled decoder assets) ----------
-if [ ! -x ./node/bin/node ]; then
-  ARCH="$(uname -m)"
-  case "$ARCH" in
-    x86_64) NODE_ARCH=x64 ;;
-    aarch64|arm64) NODE_ARCH=arm64 ;;
-    *) echo "ERROR: unsupported architecture $ARCH" >&2; exit 1 ;;
-  esac
-  NODE_VER="v24.21.0"
-  echo "Downloading Node $NODE_VER (linux-$NODE_ARCH)..."
+# ---------- Node.js v24.21.0 (must match bundled decoder assets exactly) ----------
+NODE_VER="v24.21.0"
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64) NODE_ARCH=x64 ;;
+  aarch64|arm64) NODE_ARCH=arm64 ;;
+  *) echo "ERROR: unsupported architecture $ARCH" >&2; exit 1 ;;
+esac
+CURRENT_VER=""
+[ -x ./node/bin/node ] && CURRENT_VER="$(./node/bin/node --version 2>/dev/null || true)"
+if [ "${CURRENT_VER}" != "${NODE_VER}" ]; then
+  echo "Downloading Node $NODE_VER (linux-$NODE_ARCH) [current: ${CURRENT_VER:-none}]..."
+  rm -rf ./node
   curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz
   mkdir -p ./node
   tar -xJf /tmp/node.tar.xz -C ./node --strip-components=1
   rm -f /tmp/node.tar.xz
 fi
-echo "Node: $(./node/bin/node --version)"
+echo "Node: $(./node/bin/node --version) on $(uname -m)"
 
 # ---------- Local Bot API Server via Docker (removes 20MB/50MB limits) ----------
 BOT_API_BASE_URL=""
