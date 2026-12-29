@@ -25,7 +25,9 @@ chmod +x install.sh run.sh
 
 `API_ID` و `API_HASH` با دیفالت داخلی پر می‌شوند و نیازی نیست چیزی وارد کنی (اگر خواستی، در `.env` قابل تغییرند).
 
-اسکریپت خودش این کارها را می‌کند: نصب Python 3.12 با uv (چون Ubuntu 22.04 پیش‌فرض 3.10 دارد) ← ساخت `.venv` و نصب نیازمندی‌ها ← دانلود Node v24 لینوکسی داخل پوشهٔ پروژه ← نوشتن `.env` ← ساخت و استارت سرویس `spotplayer-bot` با systemd.
+اسکریپت خودش این کارها را می‌کند: نصب Python 3.12 با uv (چون Ubuntu 22.04 پیش‌فرض 3.10 دارد) ← ساخت `.venv` و نصب نیازمندی‌ها ← دانلود Node v24 لینوکسی داخل پوشهٔ پروژه ← استارت **Local Bot API Server** رسمی تلگرام با Docker (سقف ۲۰MB دانلود / ۵۰MB آپلود ابری را برمی‌دارد؛ فایل‌های بالای ۲۰۰MB هم ارسال/دریافت می‌شوند) ← نوشتن `.env` ← ساخت و استارت سرویس `spotplayer-bot` با systemd.
+
+> کد ربات aiogram معمولی است و مستقیم به Local Bot API Server روی خود سرور وصل می‌شود (`BOT_API_BASE_URL`) — بدون پروکسی و بدون MTProto.
 
 مدیریت سرویس:
 
@@ -41,12 +43,20 @@ systemctl restart spotplayer-bot
 BOT_TOKEN=123456:AA... ADMIN_ID=6075131517 ./install.sh
 ```
 
-## روش جایگزین: Docker
+## روش جایگزین: Docker (پیشنهادشده برای فایل‌های بزرگ)
 
 ```bash
-cp .env.example .env   # فقط BOT_TOKEN و ADMIN_ID را پر کن
+cp .env.example .env   # فقط BOT_TOKEN و ADMIN_ID را پر کن (API_ID/API_HASH دیفالت داخل فایل هست)
 docker compose up -d --build
 docker compose logs -f
+```
+
+کامپوز دو سرویس را بالا می‌آورد: `bot-api` (Local Bot API Server رسمی تلگرام، برای حذف محدودیت حجم)
+و `bot` (ربات aiogram معمولی که با volume مشترک، فایل‌ها را مستقیم از دیسک می‌خواند). آپدیت:
+
+```bash
+git pull
+docker compose up -d --build
 ```
 
 ## استفاده در تلگرام
@@ -63,7 +73,6 @@ docker compose logs -f
 | --- | --- |
 | `BOT_TOKEN` | توکن ربات (@BotFather) — **الزامی** |
 | `ADMIN_ID` | آیدی عددی مدیر اصلی — **الزامی** |
-| `API_ID` / `API_HASH` | دیفالت داخلی دارد؛ اختیاری |
 | `SPOT_RUNTIME_BIN` | پیش‌فرض: `./runtime.bin` (داخل ریپو هست) |
 | `SPOT_NODE_EXE` | پیش‌فرض: `./node/bin/node` (اسکریپت نصب دانلود می‌کند) |
 | `MAX_CONCURRENT_CONVERSIONS` | پیش‌فرض: `2` |

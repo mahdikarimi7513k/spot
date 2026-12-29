@@ -6,7 +6,7 @@ import sys
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.client.telegram import TelegramAPIServer
+from aiogram.client.telegram import SimpleFilesPathWrapper, TelegramAPIServer
 from aiogram.filters import CommandStart
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
@@ -15,7 +15,6 @@ from .botdb import BotDB
 from .config import Config
 from .converter import SpotConverter
 from .handlers import Ctx, router
-from .mtproto import MtProtoTransfer
 from .rich_ui import EMOJI_FALLBACKS, EmojiRegistry, Ui
 
 logging.basicConfig(
@@ -47,10 +46,20 @@ async def main() -> None:
 
     session = AiohttpSession()
     if cfg.bot_api_base_url:
-        session.api = TelegramAPIServer.from_base(cfg.bot_api_base_url)
+        # Local Bot API server: files are read from the shared local
+        # filesystem (is_local) instead of the cloud 20MB/50MB limits.
+        if "127.0.0.1" in cfg.bot_api_base_url or "localhost" in cfg.bot_api_base_url:
+            session.api = TelegramAPIServer.from_base(
+                cfg.bot_api_base_url,
+                is_local=True,
+                wrap_local_file=SimpleFilesPathWrapper(
+                    "/var/lib/telegram-bot-api", str(cfg.data_dir.parent / "botapi-data")
+                ),
+            )
+        else:
+            session.api = TelegramAPIServer.from_base(cfg.bot_api_base_url, is_local=True)
     bot = Bot(token=cfg.token, session=session)
-    mtproto = MtProtoTransfer(cfg.api_id, cfg.api_hash, cfg.data_dir / "telethon_bot")
-    ctx = Ctx(bot, cfg, db, ui, converter, mtproto=mtproto)
+    ctx = Ctx(bot, cfg, db, ui, converter)
 
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
@@ -63,12 +72,10 @@ async def main() -> None:
         BotCommand(command="panel", description="پنل مدیریت (مدیر)"),
     ])
 
-    await mtproto.start(cfg.token)  # no-op unless API_ID/API_HASH set in .env
     log.info("Bot started. Admin: %s", cfg.admin_id)
     try:
         await dp.start_polling(bot)
     finally:
-        await mtproto.stop()
         db.close()
 
 

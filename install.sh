@@ -26,7 +26,7 @@ case "${ADMIN_ID}" in
 esac
 export BOT_TOKEN ADMIN_ID
 
-# API_ID / API_HASH keep their built-in defaults unless already in env/.env
+# Local Bot API Server credentials (defaults kept; override via env/.env)
 API_ID="${API_ID:-20293679}"
 API_HASH="${API_HASH:-e79617d740ae6defd2bb3e1d6d9d77d0}"
 
@@ -86,18 +86,45 @@ if [ ! -x ./node/bin/node ]; then
 fi
 echo "Node: $(./node/bin/node --version)"
 
+# ---------- Local Bot API Server via Docker (removes 20MB/50MB limits) ----------
+BOT_API_BASE_URL=""
+if command -v docker >/dev/null 2>&1; then
+  echo "Starting Local Bot API Server container (spot-bot-api)..."
+  mkdir -p botapi-data
+  docker rm -f spot-bot-api >/dev/null 2>&1 || true
+  if docker run -d --name spot-bot-api --restart unless-stopped \
+      -p 127.0.0.1:8081:8081 \
+      -v "${PROJECT_DIR}/botapi-data:/var/lib/telegram-bot-api" \
+      ghcr.io/tdlib/telegram-bot-api:latest \
+      --api-id="${API_ID}" --api-hash="${API_HASH}" --local \
+      --dir=/var/lib/telegram-bot-api --temp-dir=/tmp >/dev/null 2>&1; then
+    BOT_API_BASE_URL="http://127.0.0.1:8081/bot"
+    echo "Local Bot API Server running at ${BOT_API_BASE_URL} (limits removed, up to ~2GB files)"
+  else
+    echo "WARNING: bot-api container failed to start; cloud 20MB/50MB limits will apply." >&2
+  fi
+else
+  echo "WARNING: docker not found — cloud limits (20MB download / 50MB upload) will apply." >&2
+  echo "         Install docker (sudo apt install docker.io) and re-run for large files." >&2
+fi
+
 # ---------- .env (only token + admin are required) ----------
 cat > .env <<EOF
 BOT_TOKEN=${BOT_TOKEN}
 ADMIN_ID=${ADMIN_ID}
 API_ID=${API_ID}
 API_HASH=${API_HASH}
+EOF
+if [ -n "${BOT_API_BASE_URL}" ]; then
+  echo "BOT_API_BASE_URL=${BOT_API_BASE_URL}" >> .env
+fi
+cat >> .env <<EOF
 SPOT_RUNTIME_BIN=./runtime.bin
 SPOT_NODE_EXE=./node/bin/node
 EOF
 chmod 600 .env
 mkdir -p data logs
-echo ".env written (BOT_TOKEN + ADMIN_ID prompted; API_ID/API_HASH defaults kept)"
+echo ".env written (BOT_TOKEN + ADMIN_ID prompted; API defaults kept)"
 
 # ---------- start: systemd if available, else nohup ----------
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then

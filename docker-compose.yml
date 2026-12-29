@@ -1,7 +1,28 @@
 services:
+  # Local Bot API Server: lifts the 20MB download / 50MB upload cloud
+  # limits (files up to ~2GB). Bot code stays plain aiogram.
+  bot-api:
+    image: ghcr.io/tdlib/telegram-bot-api:latest
+    command: --api-id=${API_ID} --api-hash=${API_HASH} --local --dir=/var/lib/telegram-bot-api --temp-dir=/tmp
+    volumes:
+      - botapi-data:/var/lib/telegram-bot-api
+    ports:
+      - "127.0.0.1:8081:8081"
+    restart: unless-stopped
+
   bot:
     build: .
     env_file: .env
+    environment:
+      BOT_API_BASE_URL: http://bot-api:8081/bot
     volumes:
       - ./data:/app/data
+      # Shared with bot-api so aiogram (is_local) can read downloaded
+      # files directly from the local filesystem.
+      - botapi-data:/var/lib/telegram-bot-api:ro
+    depends_on:
+      - bot-api
     restart: unless-stopped
+
+volumes:
+  botapi-data:
