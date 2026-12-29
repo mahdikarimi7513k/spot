@@ -359,6 +359,7 @@ class SpotConverter:
 
                     wt = threading.Thread(target=_writer, daemon=True)
                     rt = threading.Thread(target=_reader, daemon=True)
+                    writer_started = False
                     if use_wine:
                         # Envelope comes from a file; do not feed stdin
                         # (unreliable under Wine). Close it immediately.
@@ -368,9 +369,12 @@ class SpotConverter:
                             pass
                     else:
                         wt.start()
+                        writer_started = True
                     rt.start()
                     proc.wait()
-                    wt.join(timeout=10); rt.join(timeout=10)
+                    if writer_started:
+                        wt.join(timeout=10)
+                    rt.join(timeout=10)
                     if enc_proc is not None:
                         try:
                             enc_proc.wait(timeout=300)
