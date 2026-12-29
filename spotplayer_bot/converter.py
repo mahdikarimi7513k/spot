@@ -269,12 +269,15 @@ class SpotConverter:
             if status:
                 status("در حال تبدیل با حالت سریع…")
             with open(log_path, "wb") as log:
+                popen_kwargs: dict = {}
+                if sys.platform == "win32":
+                    popen_kwargs["creationflags"] = HIDDEN
                 proc = subprocess.Popen(
                     cmd,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=log,
-                    creationflags=HIDDEN,
+                    **popen_kwargs,
                 )
                 self._procs[key] = proc
                 try:
