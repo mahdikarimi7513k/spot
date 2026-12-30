@@ -189,6 +189,121 @@ def main() -> int:
     return process_protocol(sys.stdin.buffer, Path(sys.argv[1]))
 
 
+def _sps_fps(extra: bytes) -> float | None:
+    """Nominal fps from the SPS VUI timing_info (None if absent/unparsable).
+
+    The container/DB duration is NOT frames/fps (audio runs longer),
+    so deriving the frame step from duration drifts A/V sync badly.
+    SPS timing_info gives the true constant frame rate.
+    """
+    try:
+        sps_list, _pps = parse_avcc_extradata(extra)
+        if not sps_list or len(sps_list[0]) < 2:
+            return None
+        data = sps_list[0][1:]  # skip NAL header byte
+        # strip emulation-prevention bytes
+        out = bytearray()
+        i = 0
+        while i < len(data):
+            if i + 2 < len(data) and data[i] == 0 and data[i + 1] == 0 and data[i + 2] == 3:
+                out += b"\x00\x00"
+                i += 3
+            else:
+                out.append(data[i])
+                i += 1
+        pos = [0]
+
+        def bit() -> int:
+            b = (out[pos[0] // 8] >> (7 - pos[0] % 8)) & 1
+            pos[0] += 1
+            return b
+
+        def bits(n: int) -> int:
+            v = 0
+            for _ in range(n):
+                v = (v << 1) | bit()
+            return v
+
+        def ue() -> int:
+            z = 0
+            while bit() == 0:
+                z += 1
+            return (1 << z) - 1 + bits(z) if z else 0
+
+        def se() -> int:
+            v = ue()
+            return (v + 1) // 2 if v % 2 else -(v // 2)
+
+        profile = bits(8)
+        bits(8)
+        bits(8)
+        ue()  # sps_id
+        if profile in (100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135):
+            chroma = ue()
+            if chroma == 3:
+                bit()
+            ue()
+            ue()
+            bit()
+            if bit():  # seq_scaling_matrix_present -> bail out (fallback)
+                return None
+        ue()  # log2_max_frame_num_minus4
+        poc_type = ue()
+        if poc_type == 0:
+            ue()
+        elif poc_type == 1:
+            bit()
+            se()
+            se()
+            for _ in range(ue()):
+                se()
+        ue()  # max_num_ref_frames
+        bit()  # gaps_in_frame_num_value_allowed
+        ue()
+        ue()  # pic size
+        if not bit():  # frame_mbs_only_flag == 0
+            bit()
+        bit()  # direct_8x8_inference_flag
+        if bit():  # frame_cropping
+            ue()
+            ue()
+            ue()
+            ue()
+        if not bit():  # vui_parameters_present_flag
+            return None
+        if bit():  # aspect_ratio_info_present
+            if bits(8) == 255:
+                bits(16)
+                bits(16)
+        if bit():
+            bit()
+        if bit():  # video_signal_type_present
+            bits(3)
+            bit()
+            if bit():
+                bits(8)
+                bits(8)
+                bits(8)
+        if bit():  # chroma_loc_info_present
+            ue()
+            ue()
+        if not bit():  # timing_info_present
+            return None
+        num_units = bits(32)
+        time_scale = bits(32)
+        if not num_units or not time_scale:
+            return None
+        fps = time_scale / (2 * num_units)
+        # x264 VFR streams write a 90kHz timestamp clock here
+        # (time_scale=180000, num_units=1) — not a frame rate. Only
+        # accept plausible CFR rates (e.g. 48/2=24 from timing_info).
+        if time_scale > 10000 or not (10.0 <= fps <= 120.0):
+            return None
+        return fps
+    except Exception:
+        return None
+
+
 def _poc_presentation_indices(video_path: Path) -> list[int]:
     """Decode pass: map each demuxed packet (decode order) to its
     presentation index.
@@ -360,7 +475,15 @@ def mux(tmp_paths: dict[int, Path], streams: dict, out_path: Path) -> None:
         if pres:
             frames = int(spec.get("frames") or 0)
             duration = float(spec.get("duration") or 0)
-            if frames and duration:
+            fps = _sps_fps(bytes.fromhex(spec["extra"])) if spec.get("extra") else None
+            avg_fps = (frames / duration) if (frames and duration) else None
+            if fps and avg_fps and abs(fps - avg_fps) / avg_fps < 0.01:
+                # SPS timing_info agrees with the container average:
+                # use it as the exact constant rate. (When it disagrees
+                # by >1% it is only the recorder's nominal setting and
+                # using it would drift A/V sync linearly.)
+                frame_step = max(1, round(1.0 / fps / float(video_tb)))
+            elif frames and duration:
                 frame_step = max(1, round(duration / frames / float(video_tb)))
         st = out.add_stream("h264")
         st.codec_context.width = int(spec.get("width") or src.codec_context.width)
