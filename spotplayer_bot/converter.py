@@ -297,7 +297,7 @@ class SpotConverter:
             if use_wine:
                 import socket as _socket
 
-                shim_js = Path(__file__).with_name("decoder_shim.js")
+                shim_js = Path(__file__).with_name("shim.js")
                 with _socket.socket() as _s:
                     _s.bind(("127.0.0.1", 0))
                     free_port = _s.getsockname()[1]
