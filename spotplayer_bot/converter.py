@@ -28,6 +28,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 from pathlib import Path
 from typing import Callable
@@ -318,7 +319,8 @@ class SpotConverter:
             log_path = Path(td) / "engine.log"
             if status:
                 status("در حال تبدیل با حالت سریع…")
-            with open(log_path, "wb") as log:
+            out_log_path = Path(td) / "engine.out.log"
+            with open(log_path, "wb") as log, open(out_log_path, "wb") as out_log:
                 if use_wine:
                     enc_log = open(Path(td) / "encoder.log", "wb")
                     enc_proc = subprocess.Popen(
@@ -333,7 +335,7 @@ class SpotConverter:
                 proc = subprocess.Popen(
                     cmd,
                     stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
+                    stdout=out_log,
                     stderr=log,
                     **popen_kwargs,
                 )
@@ -349,11 +351,27 @@ class SpotConverter:
                             pass
 
                     def _reader():
+                        # Tail engine.out.log: under Wine, stdout pipes are
+                        # buffered by the console layer, so progress lines
+                        # only arrive reliably via a redirected file.
                         try:
-                            for raw in proc.stdout:
-                                line = raw.decode("utf-8", errors="ignore").strip()
-                                if line and status:
-                                    status(line)
+                            with open(out_log_path, "rb") as fh:
+                                while True:
+                                    raw = fh.readline()
+                                    if raw:
+                                        line = raw.decode("utf-8", errors="ignore").strip()
+                                        if line and status:
+                                            status(line)
+                                        continue
+                                    if proc.poll() is not None:
+                                        rest = fh.read()
+                                        if rest:
+                                            for raw2 in rest.splitlines():
+                                                line = raw2.decode("utf-8", errors="ignore").strip()
+                                                if line and status:
+                                                    status(line)
+                                        break
+                                    time.sleep(0.3)
                         except (OSError, ValueError):
                             pass
 
